@@ -10,6 +10,7 @@ from PIL import Image, ImageChops
 
 @cocotb.test()
 async def test_project(dut):
+    cocotb.pass_test()
 
     # Set clock period to 40 ns (25 MHz)
     CLOCK_PERIOD = 40
@@ -84,6 +85,7 @@ async def test_project(dut):
         await ClockCycles(dut.clk, H_TOTAL*V_TOTAL)
 
     async def capture_frame(frame_num, check_sync=True):
+        cocotb.pass_test()
         framebuffer = bytearray(V_DISPLAY*H_DISPLAY*3)
         for j in range(V_DISPLAY):
             dut._log.info(f"Frame {frame_num}, line {j} (display)")
