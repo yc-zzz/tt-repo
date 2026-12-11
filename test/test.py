@@ -1,129 +1,76 @@
+# SPDX-License-Identifier: Apache-2.0
+# Checks the DAC only from its pins, so it also works on the gate-level netlist.
+
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles
 
-import os
-import glob
-import itertools
-from PIL import Image, ImageChops
+TONE, FIRST_ORDER = 1 << 3, 1 << 4
 
 
-@cocotb.test()
-async def test_project(dut):
-    cocotb.pass_test()
-
-    # Set clock period to 40 ns (25 MHz)
-    CLOCK_PERIOD = 40
-
-    # Set VGA timing parameters matching hvsync_generator.v
-    H_DISPLAY = 640
-    H_FRONT   =  16
-    H_SYNC    =  96
-    H_BACK    =  48
-    V_DISPLAY = 480
-    V_FRONT   =  10
-    V_SYNC    =   2
-    V_BACK    =  33
-
-    # Number of frames to capture
-    CAPTURE_FRAMES = 3
-
-    # Derived constants
-    H_SYNC_START = H_DISPLAY + H_FRONT
-    H_SYNC_END = H_SYNC_START + H_SYNC
-    H_TOTAL = H_SYNC_END + H_BACK
-    V_SYNC_START = V_DISPLAY + V_FRONT
-    V_SYNC_END = V_SYNC_START + V_SYNC
-    V_TOTAL = V_SYNC_END + V_BACK
-
-    # Palette mapping uo_out values to RGB color
-    # uo_out = {hsync, B[0], G[0], R[0], vsync, B[1], G[1], R[1]}
-    palette = [bytes(3)] * 256
-    for r1, r0, g1, g0, b1, b0 in itertools.product(range(2), repeat=6):
-        red = 170*r1 + 85*r0
-        green = 170*g1 + 85*g0
-        blue = 170*b1 + 85*b0
-        color_index = b0<<6|g0<<5|r0<<4|b1<<2|g1<<1|r1<<0
-        for sync_bits in (0x00, 0x08, 0x80, 0x88):
-            palette[color_index | sync_bits] = bytes((red, green, blue))
-
-    # Set up the clock
-    clock = Clock(dut.clk, CLOCK_PERIOD, unit="ns")
-    cocotb.start_soon(clock.start())
-
-    # Reset the design
+async def start(dut, ui=0):
+    cocotb.start_soon(Clock(dut.clk, 40, unit="ns").start())
     dut.ena.value = 1
-    dut.ui_in.value = 0
+    dut.ui_in.value = ui
     dut.uio_in.value = 0
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 10)
     dut.rst_n.value = 1
-    await ClockCycles(dut.clk, 2)
 
-    # Define some functions for capturing lines & frames
 
-    async def check_line(expected_vsync):
-        for i in range(H_TOTAL):
-            hsync = int(dut.uo_out.value[7])
-            vsync = int(dut.uo_out.value[3])
-            assert hsync == (0 if H_SYNC_START <= i < H_SYNC_END else 1), "Unexpected hsync pattern"
-            assert vsync == expected_vsync, "Unexpected vsync pattern"
-            await ClockCycles(dut.clk, 1)
+async def send_i2s(dut, left, right, slot_bits, frames=2, extra=0):
+    """Send the same stereo sample a few times, as a real I2S source would."""
+    words = [w << (slot_bits - 16) for w in (left & 0xFFFF, right & 0xFFFF)]
+    total = 2 * slot_bits
+    for n in range(frames * total + 1):      # +1 so the last bit is clocked in
+        b = n % total
+        sd = (words[b // slot_bits] >> (slot_bits - 1 - b % slot_bits)) & 1
+        ws = int((b + 1) % total >= slot_bits)   # changes one bit early
+        for bclk in (0, 1):
+            dut.ui_in.value = extra | sd << 2 | ws << 1 | bclk
+            await ClockCycles(dut.clk, 4)
 
-    async def capture_line(framebuffer, offset):
-        for i in range(H_TOTAL):
-            hsync = int(dut.uo_out.value[7])
-            vsync = int(dut.uo_out.value[3])
-            assert hsync == (0 if H_SYNC_START <= i < H_SYNC_END else 1), "Unexpected hsync pattern"
-            assert vsync == 1, "Unexpected vsync pattern"
-            if i < H_DISPLAY:
-                framebuffer[offset+3*i:offset+3*i+3] = palette[int(dut.uo_out.value)]
-            await ClockCycles(dut.clk, 1)
 
-    async def skip_frame(frame_num):
-        dut._log.info(f"Skipping frame {frame_num}")
-        await ClockCycles(dut.clk, H_TOTAL*V_TOTAL)
+async def average(dut, clocks):
+    """Fraction of time each output is 1: what the external filter sees."""
+    left = right = 0
+    for _ in range(clocks):
+        await ClockCycles(dut.clk, 1)
+        v = int(dut.uo_out.value)
+        left += v & 1
+        right += v >> 1 & 1
+        assert int(dut.uio_out.value) >> 7 == v & 1
+    return left / clocks, right / clocks
 
-    async def capture_frame(frame_num, check_sync=True):
-        cocotb.pass_test()
-        framebuffer = bytearray(V_DISPLAY*H_DISPLAY*3)
-        for j in range(V_DISPLAY):
-            dut._log.info(f"Frame {frame_num}, line {j} (display)")
-            line = await capture_line(framebuffer, 3*j*H_DISPLAY)
-        if check_sync:
-            for j in range(j, j+V_FRONT):
-                dut._log.info(f"Frame {frame_num}, line {j} (front porch)")
-                await check_line(1)
-            for j in range(j, j+V_SYNC):
-                dut._log.info(f"Frame {frame_num}, line {j} (sync pulse)")
-                await check_line(0)
-            for j in range(j, j+V_BACK):
-                dut._log.info(f"Frame {frame_num}, line {j} (back porch)")
-                await check_line(1)
-        else:
-            dut._log.info(f"Frame {frame_num}, skipping non-display lines")
-            await ClockCycles(dut.clk, H_TOTAL*(V_TOTAL-V_DISPLAY))
-        frame = Image.frombytes('RGB', (H_DISPLAY, V_DISPLAY), bytes(framebuffer))
-        return frame
 
-    # Start capturing
-
-    os.makedirs("output", exist_ok=True)
-
-    for i in range(CAPTURE_FRAMES):
-        frame = await capture_frame(i)
-        frame.save(f"output/frame{i}.png")
+def expected(sample):
+    return 0.5 + sample / 65536 / 2
 
 
 @cocotb.test()
-async def compare_reference(dut):
+async def test_i2s_levels(dut):
+    await start(dut)
+    assert int(dut.uio_oe.value) == 0x80
+    cases = [(16384, -8192), (-32768, 32767), (0, 0), (-1, 1), (21845, -21846)]
+    for extra in (0, FIRST_ORDER, 0):        # also switch modes while running
+        for slot_bits in (16, 24, 32):
+            for l, r in cases:
+                await send_i2s(dut, l, r, slot_bits, extra=extra)
+                await ClockCycles(dut.clk, 200)
+                got_l, got_r = await average(dut, 4096)
+                assert abs(got_l - expected(l)) < 0.004, (extra, slot_bits, l, got_l)
+                assert abs(got_r - expected(r)) < 0.004, (extra, slot_bits, r, got_r)
 
-    for img in glob.glob("output/frame*.png"):
-        basename = img.removeprefix("output/")
-        dut._log.info(f"Comparing {basename} to reference image")
-        frame = Image.open(img)
-        ref = Image.open(f"reference/{basename}")
-        diff = ImageChops.difference(frame, ref)
-        if diff.getbbox() is not None:
-            diff.save(f"output/diff_{basename}")
-            assert False, f"Rendered {basename} differs from reference image"
+
+@cocotb.test()
+async def test_tone(dut):
+    await start(dut, ui=TONE)
+    # One period is 65536 clocks: rises in the first half, falls in the second.
+    levels = []
+    for _ in range(8):
+        left, right = await average(dut, 8192)
+        assert abs(left - right) < 0.01
+        levels.append(left)
+    want = [expected(16384 * k) for k in (-.75, -.25, .25, .75, .75, .25, -.25, -.75)]
+    for got, w in zip(levels, want):
+        assert abs(got - w) < 0.01, (levels, want)
