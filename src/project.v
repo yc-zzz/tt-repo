@@ -178,9 +178,10 @@ module tt_um_yczzz_dac (
   );
 
   assign uo_out  = {6'b0, out_right, out_left};
-  // Left channel again on uio[7], the pin the Tiny Tapeout audio Pmod uses.
-  assign uio_out = {out_left, 7'b0};
-  assign uio_oe  = 8'b1000_0000;
+  // Copies on uio[6] (left) and uio[7] (right): Tiny Tapeout's stereo audio
+  // convention. The mono Audio Pmod plays uio[7], so the right channel.
+  assign uio_out = {out_right, out_left, 6'b0};
+  assign uio_oe  = 8'b1100_0000;
 
   wire _unused = &{ena, uio_in, ui_in[7:5], 1'b0};
 endmodule

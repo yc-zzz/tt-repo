@@ -49,8 +49,8 @@ pinout:
   uio[3]: ""
   uio[4]: ""
   uio[5]: ""
-  uio[6]: ""
-  uio[7]: "left audio out (copy)"
+  uio[6]: "left audio out (copy)"
+  uio[7]: "right audio out (copy)"
 
 # Do not change!
 yaml_version: 6

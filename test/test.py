@@ -39,7 +39,8 @@ async def average(dut, clocks):
         v = int(dut.uo_out.value)
         left += v & 1
         right += v >> 1 & 1
-        assert int(dut.uio_out.value) >> 7 == v & 1
+        u = int(dut.uio_out.value)
+        assert (u >> 6 & 1) == (v & 1) and (u >> 7 & 1) == (v >> 1 & 1)
     return left / clocks, right / clocks
 
 
@@ -50,7 +51,7 @@ def expected(sample):
 @cocotb.test()
 async def test_i2s_levels(dut):
     await start(dut)
-    assert int(dut.uio_oe.value) == 0x80
+    assert int(dut.uio_oe.value) == 0xC0
     cases = [(16384, -8192), (-32768, 32767), (0, 0), (-1, 1), (21845, -21846)]
     for extra in (0, FIRST_ORDER, 0):        # also switch modes while running
         for slot_bits in (16, 24, 32):

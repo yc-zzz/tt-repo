@@ -20,4 +20,4 @@ Use a 25 MHz clock and reset the chip.
 
 For each channel, connect a 1 kOhm resistor from the output pin to a 10 nF capacitor, with the other end of the capacitor at ground (about 16 kHz cutoff). Take the sound from where they join, through a 10 uF capacitor (positive side toward the filter), into an **amplifier's line input**. Do not connect headphones or a speaker directly.
 
-The left channel is also on `uio[7]`, the pin used by the Tiny Tapeout audio Pmod.
+Copies of the outputs are on `uio[6]` (left) and `uio[7]` (right), following Tiny Tapeout's stereo audio convention. The mono Tiny Tapeout Audio Pmod plays `uio[7]`, the right channel; the test tone is the same on both.
